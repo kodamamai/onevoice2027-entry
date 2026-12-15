@@ -521,6 +521,13 @@ var editMode = false;
 function setStatus(msg) { document.getElementById('loading').innerText = msg; }
 function showError(msg) { setStatus('エラーが発生しました：' + msg); }
 
+// 途中まで入力して画面が読み込み直されると、ブラウザが入力済みの値だけを戻し、欄の出し分けが元に戻らないことがある
+//（「ご自身の参加情報」が隠れたまま送信でき、パート等が空欄になる）。表示するときと送信の直前に、入力内容に合わせ直す（2026-12-15）
+function syncAreas() {
+  updateApplyType(); updateGuardian(); updateSupport(); updateSourceArea(); updateBubbleArea(); updateTransportDay1Area(); updateCompanionRequired();
+  toggleScore(document.getElementById('scoreArea'), document.getElementById('scoreStyle'), val('position'));
+}
+
 function onStatus(status) {
   document.getElementById('loading').className = 'hidden';
   if (PREVIEW) {
@@ -537,6 +544,7 @@ function onStatus(status) {
   } else if (status.isFriend) {
     // 締切後の専用リンク：送信後は変更できないので、下の注意書きを変える
     if (LATE_KEY) document.getElementById('submitNote').textContent = 'ご応募は、LINEアカウント1つにつき1回までです。送信後の変更はできませんが、このフォームを開き直すと、送信した内容とエントリー番号を確認できます。';
+    syncAreas();
     document.getElementById('formArea').className = '';
   } else {
     document.getElementById('addFriendLink').href = status.addFriendUrl || '#';
@@ -976,9 +984,42 @@ function checkRequired(form) {
   return false;
 }
 
+// 必須の項目が空のまま送られてきていないか、送る内容そのものを見て確かめる（2026-12-15 兒玉さん指示：空欄のまま応募できないように）
+// 足りない項目の名前を返す。空の配列なら全部そろっている。フォーム（index.html）と保存側（Apps Script）に同じものを入れている
+function missingRequired(d, kids) {
+  var out = [];
+  function has(v) { return v !== undefined && v !== null && String(v).replace(/[\s　]/g, '') !== ''; }
+  function need(o, list, who) { list.forEach(function (x) { if (!has(o[x[0]])) out.push((who || '') + x[1]); }); }
+  var SING = [['gender', '性別'], ['birthday', '生年月日'], ['part1', '第一希望パート'], ['part2', '第二希望パート'], ['position', '立ち位置の希望'],
+    ['experienceYears', '合唱経験年数'], ['experience', 'これまでの合唱経験'], ['museum', '琵琶湖博物館の利用希望'], ['tshirt', 'Tシャツサイズ']];
+  var SCORE = [['花火を見ながら歌う方：暗譜・楽譜', '暗譜で歌うか、楽譜を見ながら歌うか']];
+  need(d, [['applyType', '申込みの種類'], ['lastName', '姓'], ['firstName', '名'], ['furigana', 'フリガナ'], ['zipcode', '郵便番号'], ['pref', '都道府県'],
+    ['city', '市区町村'], ['address', '町名・番地・建物名'], ['phone', '携帯電話番号'], ['email', 'メールアドレス']]);
+  if (d.selfParticipates !== 'いいえ') {
+    need(d, SING.concat([['age', '年齢']]));
+    if (d.position === '花火を見ながら歌う') need(d, SCORE);
+    if (has(d.age) && Number(d.age) < 18) need(d, [['guardianName', '保護者の氏名']]);
+  }
+  if (d.applyType !== '自分だけ' && !kids.length) out.push('お子様の情報');
+  kids.forEach(function (c, i) {
+    var who = 'お子様' + (i + 1) + '人目：';
+    need(c, [['relation', '続柄'], ['lastName', '姓'], ['firstName', '名'], ['furigana', 'フリガナ'], ['school', '学校名']].concat(SING), who);
+    if (c.position === '花火を見ながら歌う') need(c, SCORE, who);
+  });
+  need(d, [['supportNeeded', 'サポートが必要な方'], ['rehearsal', '合同練習の参加予定日'], ['day1', 'DAY1の参加'], ['transportDay2', 'DAY2の交通手段'],
+    ['history2026', '2026年のONE VOICEとの関わり']]);
+  if (d.supportNeeded === 'いる') need(d, [['supportPerson', 'サポートが必要な方のお名前'], ['supportDetail', '必要なサポートの内容'], ['supporterType', 'サポートする方']]);
+  if (d.day1 === '参加する') need(d, [['transportDay1', 'DAY1の交通手段']]);
+  if (d.history2026 === '2026年に参加した') need(d, [['day1Bubble', 'DAY1ナイトバブル合唱コラボ']]);
+  if (d.history2026 === '今回初めて当イベントのことを知った') need(d, [['source', '何で知ったか']]);
+  need(d, [['termsAgree', '参加条件の確認'], ['conductAgree', 'より良いステージづくりへの同意'], ['photoAgree', '写真・映像の使用への同意'], ['privacyAgree', '個人情報の取り扱いへの同意']]);
+  return out;
+}
+
 document.getElementById('appForm').addEventListener('submit', function (e) {
   e.preventDefault();
   if (PREVIEW) return;
+  syncAreas();
   if (!checkRequired(this)) return;
   if (hasSelf() && val('birthday') > '2021-04-01') {
     alert('小学生以上の方が対象です（2021年4月1日以前に生まれた方）。小学生未満の方はご参加いただけません。');
@@ -1051,6 +1092,12 @@ document.getElementById('appForm').addEventListener('submit', function (e) {
     photoAgree: document.getElementById('photoAgree').checked ? '同意する' : '',
     privacyAgree: document.getElementById('privacyAgree').checked ? '同意する' : ''
   };
+  // 送る直前に、送る内容そのものに空欄がないか確かめる。1つでも空なら送らない
+  var miss = missingRequired(data, childVals());
+  if (miss.length) {
+    alert('入力・選択されていない項目があるため、送信できませんでした。\n次の項目をご確認のうえ、もう一度送信してください。\n\n・' + miss.join('\n・'));
+    return;
+  }
   if (editMode) data.mode = 'update';
   if (idToken) data.idToken = idToken;
   if (LATE_KEY) data.late = LATE_KEY;
